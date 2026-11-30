@@ -5,6 +5,7 @@ import { $, el, svgEl, int, money, signed, pct, money2, GLYPH, toast, openSheet,
 const VERSION = '1.0.0';
 const S = {
   rows: [], units: [], summary: null, models: [], mix: [], prices: [], flags: [],
+  swaps: {}, shipping: [], monthly: { months: [], undated_n: 0, undated_profit: 0 },
   photos: {},                       // phone id -> data URL (in-stock phones, plus any opened on demand)
   view: API.cache.get('view', 'In stock') === 'All' ? 'All' : 'In stock',
   model: '',
@@ -21,6 +22,8 @@ const live = q('#ft-live'), liveText = q('#ft-live-t'), heading = q('#ft-h');
 // ============================================================ data flow
 function recompute() {
   S.units = D.buildUnits(S.rows);
+  S.units.forEach((u) => { u.swap = S.swaps[String(u.no)] || null; });
+  S.monthly = D.monthlyProfit(S.units, S.shipping);
   S.summary = D.summarize(S.units);
   S.models = D.modelStats(S.units);
   S.mix = D.mixOf(S.models);
@@ -42,6 +45,17 @@ const isAuthError = (e) => {
   return /jwt|not authenticated|PGRST30[0-9]|invalid refresh|refresh token|401/i.test(m);
 };
 
+function setSwaps(list) {
+  const m = {};
+  (list || []).forEach((r) => { m[String(Number(r.phone_no))] = { cost: Number(r.cost_incl_vat) || 0, est: !!r.estimated, on: r.used_on || null }; });
+  S.swaps = m;
+}
+// battery swaps and parts shipping: not essential, so a failure keeps the cached copy instead of failing the sync
+async function loadExtras() {
+  try { setSwaps(await API.fetchSwaps()); } catch (e) { if (isAuthError(e)) throw e; }
+  try { S.shipping = await API.fetchShipping(); } catch (e) { if (isAuthError(e)) throw e; }
+}
+
 let refreshing = null;
 function refresh() {
   if (refreshing) return refreshing;
@@ -50,6 +64,7 @@ function refresh() {
       if (!navigator.onLine) { setSync('off', S.rows.length ? 'Offline · saved data' : 'Offline'); return; }
       setSync('load', 'Syncing');
       S.rows = await API.fetchPhones();
+      await loadExtras();
       recompute(); render();
       const stockIds = S.rows.filter((r) => r.status === 'in_stock').map((r) => r.id);
       const photos = await API.syncPhotos(stockIds);
@@ -78,6 +93,8 @@ function renderTake() {
   const kids = [bold(int(s.stock_n)), ' phones in stock hold ', bold(money(s.stock_cost)), ' at cost. ',
     bold(money(s.profit)), ' recorded profit on ', bold(int(s.sold_n)), ' sold phones, ', bold(money(s.avg)), ' each. ',
     bold(int(s.over_n)), ' of the phones in stock are past their sell-by target, holding ', bold(money(s.over_cost)), '.'];
+  const mo = S.monthly.months.find((m) => m.month === D.isoToday().slice(0, 7));
+  if (mo) kids.push(' This month: ', bold(money(mo.net)), ' net profit from ', bold(int(mo.n)), mo.n === 1 ? ' phone sold.' : ' phones sold.');
   if (s.timed_n >= 3) kids.push(' Average time to sell: ', bold(s.avg_days_to_sell.toFixed(1) + ' days'), ' over ' + s.timed_n + (s.timed_n === 1 ? ' phone.' : ' phones.'));
   p.replaceChildren(...kids);
 }
@@ -118,6 +135,7 @@ function card(u) {
   if (u.bought_label) m.append(' · ' + u.bought_label);
   m.append(' · cost ' + money(u.cost));
   if (u.battery !== null) m.append(' · battery ' + u.battery + '%');
+  if (u.swap) m.append(' · new battery');
   if (u.status === 'Sold' && u.days_to_sell !== null) m.append(' · sold in ' + u.days_to_sell + ' d');
   main.append(t, m);
   if (u.status === 'In stock' && u.age !== null) {
@@ -227,6 +245,22 @@ function renderDonut() {
   bars.replaceChildren(wrap, leg);
 }
 
+function renderMonths() {
+  const mp = S.monthly;
+  q('#months-sec').hidden = !mp.months.length && !mp.undated_n;
+  q('#ft-months').replaceChildren(...mp.months.map((m) => {
+    const tr = el('tr');
+    tr.append(el('td', '', m.label), el('td', 'n', int(m.n)), el('td', 'n', money2(m.profit)),
+      el('td', 'n', m.ship ? '−' + money2(m.ship) : '—'), el('td', 'n ' + (m.net < 0 ? 'neg' : 'pos'), (m.net < 0 ? '−' : '') + money2(Math.abs(m.net))));
+    return tr;
+  }));
+  const parts = [];
+  if (mp.undated_n) parts.push(int(mp.undated_n) + ' earlier sales (' + signed(mp.undated_profit) + ' profit) have no sale date, so they are not in any month.');
+  const est = mp.months.reduce((s, m) => s + m.est_n, 0);
+  if (est) parts.push(est + ' of the dated profits are unconfirmed estimates.');
+  q('#ft-months-note').textContent = parts.join(' ');
+}
+
 function renderFlags() {
   q('#checks-sec').hidden = !S.flags.length;
   flagBody.replaceChildren(...S.flags.map((f) => {
@@ -242,7 +276,8 @@ function renderFoot() {
     'A phone counts as in stock until it is marked sold. Cost is Total cost (price paid plus parts). ' +
     'Personal phones and zero-cost repair jobs are left out of every total. ' +
     'Sell-by targets: 7 days for phones that cost up to €300, 10 days up to €450, 14 days above. They are a starting assumption, not measured. ' +
-    'Phones sold from now on record a sale date, so days-to-sell will be measured. Older rows have no sale date. ' +
+    'Profit by month uses the sale date; parts shipping is subtracted in the month of the order. Sales before the app have no sale date. ' +
+    'Battery health under 80% means the battery is replaced and its cost is added to Total cost automatically. ' +
     'A phone with no purchase date counts as at least as old as the next phone that has one.';
 }
 
@@ -262,7 +297,7 @@ function renderModelList() {
 
 function render() {
   if (!S.summary) return;
-  renderTake(); renderKpis(); renderList(); renderDonut(); renderFlags(); renderFoot(); renderModelList();
+  renderTake(); renderKpis(); renderMonths(); renderList(); renderDonut(); renderFlags(); renderFoot(); renderModelList();
   if (!panel.hidden) { renderChips(); renderSearch(); }
 }
 
@@ -459,6 +494,7 @@ function openDetail(id) {
     r2('Price paid', money2(u.paid));
     r2('Total cost', money2(u.cost));
     if (u.battery !== null) r2('Battery health', u.battery + '%');
+    r2('Battery replaced', u.swap ? 'Yes · ' + money2(u.swap.cost) + (u.swap.est ? ' (estimate, order a battery)' : '') : 'No');
     if (u.status === 'Sold') {
       r2('Sold for', money2(u.sold));
       if (u.sold_label) r2('Sold on', u.sold_label);
@@ -586,6 +622,24 @@ function openForm(id) {
     const batt = input('text', { inputmode: 'numeric', autocomplete: 'off', placeholder: 'e.g. 88', maxlength: '3', value: row && row.battery != null ? String(row.battery) : '' });
     const rb = el('div', 'ft-row2'); rb.append(field('Bought on', bought), field('Battery health (%)', batt));
     form.append(rb);
+    const hadSwap = Boolean(u && u.swap);
+    const swapChk = input('checkbox', { class: 'ft-chk' });
+    swapChk.checked = hadSwap;
+    const swapRow = el('label', 'ft-swap'); swapRow.append(swapChk, el('span', '', 'Battery replaced'));
+    const swapNote = el('p', 'ft-snote');
+    form.append(swapRow, swapNote);
+    const battVal = () => { const v = Number(batt.value.trim().replace('%', '')); return batt.value.trim() !== '' && Number.isInteger(v) ? v : null; };
+    const paintSwap = () => {
+      const b = battVal(), auto = b !== null && b < 80;
+      if (auto) { swapChk.checked = true; swapChk.disabled = true; } else { swapChk.disabled = false; if (swapRow.dataset.auto === '1') swapChk.checked = hadSwap; }
+      swapRow.dataset.auto = auto ? '1' : '';
+      swapNote.textContent = hadSwap
+        ? 'Battery cost ' + money2(u.swap.cost) + ' is included in Total cost' + (u.swap.est ? ' (estimate: no stock, order a battery).' : '.') + (auto ? '' : ' Untick to remove it.')
+        : auto ? 'Under 80% the battery is replaced and its cost (oldest stock first) is added to Total cost automatically.'
+        : 'Tick if you replaced the battery. Its cost (oldest stock first) is added to Total cost.';
+    };
+    batt.addEventListener('input', paintSwap);
+    paintSwap();
 
     // status (edit only)
     let status = row ? row.status : 'in_stock';
@@ -691,6 +745,14 @@ function openForm(id) {
         const saved = u ? await API.updatePhone(u.id, values) : await API.insertPhone(values);
         if (gb) API.cache.set('lastGb', gb);
         upsertLocal(saved);
+        let swapMsg = '', swapFailed = false;
+        if (!swapChk.disabled && swapChk.checked !== hadSwap) {
+          try {
+            const r = await API.setBatteryReplaced(saved.no, swapChk.checked);
+            if (r && r.changed) swapMsg = swapChk.checked ? ' · battery ' + money2(r.cost) + ' added' : ' · battery cost removed';
+          } catch (se) { swapFailed = true; toast('Saved, but the battery change failed: ' + API.errText(se), true); }
+        }
+        refresh();   // picks up battery costs the database added (swaps, cost, profit)
         let photoFailed = false;
         if (photoDirty && photoChecked) {
           try {
@@ -699,7 +761,7 @@ function openForm(id) {
             render();
           } catch (pe) { photoFailed = true; toast('Saved, but the photo failed: ' + API.errText(pe), true); }
         }
-        if (!photoFailed) toast(u ? 'Saved No. ' + saved.no : 'Added No. ' + saved.no);
+        if (!photoFailed && !swapFailed) toast((u ? 'Saved No. ' : 'Added No. ') + saved.no + swapMsg);
         close();
       } catch (e2) { err.textContent = API.errText(e2); go.disabled = false; go.textContent = u ? 'Save changes' : 'Add phone'; }
     });
@@ -807,6 +869,7 @@ async function startApp(email) {
   if (!owner) { showNoAccess(); return; }
   loginEl.hidden = true; appEl.hidden = false;
   S.rows = API.cachedPhones(); loadPhotoCache();
+  setSwaps(API.cachedSwaps()); S.shipping = API.cachedShipping();
   if (S.rows.length) { recompute(); render(); }
   S.ready = true;
   await refresh();

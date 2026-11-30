@@ -73,6 +73,28 @@ export async function updatePhone(id, values) {
   if (error) throw error;
   return data;
 }
+// ---- battery swaps and parts shipping (read only; costs are applied by the database) ----
+export async function fetchSwaps() {
+  const { data, error } = await sb.from('battery_usage').select('phone_no, cost_incl_vat, estimated, used_on').limit(5000);
+  if (error) throw error;
+  cache.set('swaps', data);
+  return data;
+}
+export const cachedSwaps = () => cache.get('swaps', []);
+export async function fetchShipping() {
+  const { data, error } = await sb.from('parts_shipping').select('order_date, shipping_ex_vat, shipping_incl_vat').limit(5000);
+  if (error) throw error;
+  cache.set('shipping', data);
+  return data;
+}
+export const cachedShipping = () => cache.get('shipping', []);
+// Marks or unmarks a battery swap; the database charges the battery (oldest stock first) and updates cost and profit.
+export async function setBatteryReplaced(no, replaced) {
+  const { data, error } = await sb.rpc('set_battery_replaced', { p_no: no, p_replaced: replaced });
+  if (error) throw error;
+  return data;
+}
+
 export async function deletePhone(id) {
   const { error } = await sb.from('phones').delete().eq('id', id);
   if (error) throw error;
