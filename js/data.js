@@ -152,14 +152,17 @@ export function parseMoney(s) {
 
 // Profit by month of the sale date. Parts shipping is a monthly expense, booked in the month of the order.
 // Sold phones without a sale date cannot be placed in a month and are returned as "undated".
+// Months before the first dated sale are left out (their sales exist but have no date, so showing
+// only their shipping would look like a loss); that shipping is returned as early_ship.
 export function monthlyProfit(units, shipping) {
   const by = {};
   const row = (m) => (by[m] = by[m] || { month: m, n: 0, profit: 0, est_n: 0, ship: 0, shipments: 0 });
-  let undated_n = 0, undated_profit = 0;
+  let undated_n = 0, undated_profit = 0, first_day = null;
   units.forEach((u) => {
     if (u.status !== 'Sold') return;
     const p = u.profit || 0;
     if (!u.sold_iso) { undated_n += 1; undated_profit += p; return; }
+    if (!first_day || u.sold_iso < first_day) first_day = u.sold_iso;
     const r = row(u.sold_iso.slice(0, 7));
     r.n += 1; r.profit += p; if (u.est) r.est_n += 1;
   });
@@ -169,12 +172,17 @@ export function monthlyProfit(units, shipping) {
     r.ship += num(s.shipping_incl_vat) || 0;
     if ((num(s.shipping_ex_vat) || 0) > 0) r.shipments += 1;
   });
+  const first = first_day ? first_day.slice(0, 7) : null;
+  let early_ship = 0; const early = [];
+  Object.keys(by).forEach((m) => { if (!first || m < first) { early_ship += by[m].ship; early.push(m); delete by[m]; } });
+  const label = (m) => MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3) + ' ' + m.slice(0, 4);
   const months = Object.keys(by).sort().reverse().map((m) => {
     const r = by[m];
     r.profit = round2(r.profit); r.ship = round2(r.ship); r.net = round2(r.profit - r.ship);
-    r.label = MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3) + ' ' + m.slice(0, 4);
+    r.label = label(m);
+    r.partial = m === first && Number(first_day.slice(8, 10)) > 1;
     return r;
   });
-  return { months, undated_n, undated_profit: round2(undated_profit) };
+  return { months, undated_n, undated_profit: round2(undated_profit), first_day, early_ship: round2(early_ship), early_months: early.sort().map(label) };
 }
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];

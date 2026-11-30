@@ -250,11 +250,14 @@ function renderMonths() {
   q('#months-sec').hidden = !mp.months.length && !mp.undated_n;
   q('#ft-months').replaceChildren(...mp.months.map((m) => {
     const tr = el('tr');
-    tr.append(el('td', '', m.label), el('td', 'n', int(m.n)), el('td', 'n', money2(m.profit)),
+    tr.append(el('td', '', m.label + (m.partial ? '*' : '')), el('td', 'n', int(m.n)), el('td', 'n', money2(m.profit)),
       el('td', 'n', m.ship ? '−' + money2(m.ship) : '—'), el('td', 'n ' + (m.net < 0 ? 'neg' : 'pos'), (m.net < 0 ? '−' : '') + money2(Math.abs(m.net))));
     return tr;
   }));
   const parts = [];
+  const pm = mp.months.find((m) => m.partial);
+  if (pm) parts.push('* ' + pm.label + ' only counts sales from ' + D.dateLabel(mp.first_day) + ', when sale dates started.');
+  if (mp.early_ship) parts.push('Parts shipping from ' + mp.early_months.join(', ') + ' (' + money2(mp.early_ship) + ') is not shown: sales from those months have no sale date.');
   if (mp.undated_n) parts.push(int(mp.undated_n) + ' earlier sales (' + signed(mp.undated_profit) + ' profit) have no sale date, so they are not in any month.');
   const est = mp.months.reduce((s, m) => s + m.est_n, 0);
   if (est) parts.push(est + ' of the dated profits are unconfirmed estimates.');
